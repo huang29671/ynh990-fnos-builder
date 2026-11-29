@@ -1,11 +1,16 @@
 name: Build YNH-990 fnOS Image
 
-# 手动触发：拉取 ophub/fnnas 官方 arm64 基础镜像，打入 YNH-990 的 U-Boot / DTB / 定制层，
-# 产出 ynh-990_<日期>_lite.img.xz 并发布到 Release。
+# 手动触发：拉取 ophub/fnnas 官方 arm64 基础镜像（Rockchip 版），打入 YNH-990 的 U-Boot / DTB / 定制层，
+# 产出 ynh990-<官方版本>-<日期>-lite.img.xz 并发布到 Release。
+# 基础镜像选取逻辑严格对齐上游项目 mingxiaoyu/rockchip-fnos。
 
 on:
   workflow_dispatch:
     inputs:
+      fnnas_version:
+        description: "飞牛官方基础镜像版本（如 692 / 1253，留空=自动选最新 Rockchip 版）"
+        required: false
+        default: ""
       root_size:
         description: "rootfs 盘阈值 (GiB)，默认 28；实测不改变 rootfs 实际大小，详见 docs/02 §2.7"
         required: false
@@ -32,22 +37,56 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq xz-utils jq curl dosfstools e2fsprogs
 
-      - name: 下载飞牛基础镜像
+      - name: 下载飞牛基础镜像（严格限定 Rockchip）
+        id: download
+        env:
+          BASE_TAG: fnnas_base_image
+          WANT: ${{ github.event.inputs.fnnas_version }}
         run: |
           set -euo pipefail
           mkdir -p fnnas-arm64
-          API="https://api.github.com/repos/ophub/fnnas/releases/tags/fnnas_base_image"
-          URL=$(curl -fsSL -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" "$API" \
-                | jq -r '[.assets[].browser_download_url | select(test("\\.img\\.xz$"))][0] // empty')
-          if [ -z "${URL:-}" ]; then
-            echo "❌ 未在 ophub/fnnas 的 fnnas_base_image 发布中找到 .img.xz 资产"
+          API="https://api.github.com/repos/ophub/fnnas/releases/tags/${BASE_TAG}"
+          RESPONSE=$(curl -fsSL -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" "$API")
+
+          # 只留 Rockchip 的 .img.xz，其余架构（allwinner / amlogic）一律排除
+          CANDIDATES=$(echo "$RESPONSE" | jq -r '
+            .assets[] | select(.name | test("rockchip") and endswith(".img.xz")) | .browser_download_url
+          ')
+
+          if [ -z "${CANDIDATES:-}" ]; then
+            echo "❌ ophub/fnnas 的 ${BASE_TAG} 发布中没有找到 Rockchip 的 .img.xz 资产"
+            echo "$RESPONSE" | jq -r '.assets[].name' || true
             exit 1
           fi
-          echo "下载: $URL"
+
+          echo "可选 Rockchip 基础镜像："
+          echo "$CANDIDATES"
+
+          if [ -n "${WANT:-}" ]; then
+            URL=$(echo "$CANDIDATES" | grep -- "$WANT" | sort -V | tail -n 1 || true)
+            if [ -z "${URL:-}" ]; then
+              echo "❌ 未找到匹配版本 '${WANT}' 的 Rockchip 基础镜像"
+              exit 1
+            fi
+          else
+            URL=$(echo "$CANDIDATES" | sort -V | tail -n 1)
+          fi
+
+          BASE_NAME=$(basename "$URL")
+          # 从 fnnas-official-arm64-image_rockchip_692.img.xz 提取版本号 692
+          BASE_VER=$(echo "$BASE_NAME" | sed -n 's/.*_\([0-9][0-9]*\)\.img\.xz$/\1/p')
+          [ -n "${BASE_VER:-}" ] || BASE_VER="unknown"
+
+          echo "选定基础镜像: $BASE_NAME"
+          echo "base_ver=$BASE_VER" >> "$GITHUB_OUTPUT"
+
           curl -fL --retry 3 --connect-timeout 30 -o base.img.xz "$URL"
           xz -dc base.img.xz > fnnas-arm64/fnnas-arm64.img
           rm -f base.img.xz
+          echo "解压后镜像:"
           ls -lh fnnas-arm64/
+          # 校验：必须能在镜像里识别出 rockchip 引导痕迹前先打印头部信息备查
+          file fnnas-arm64/fnnas-arm64.img || true
 
       - name: 构建镜像
         env:
@@ -58,15 +97,21 @@ jobs:
           sudo -E env "ROOT_SIZE=${ROOT_SIZE}" "DEVICE=ynh-990" bash buildfnos.sh
           ls -lh out/
 
-      - name: 压缩为 xz
+      - name: 压缩并按 ynh990+版本号 命名
+        id: pack
+        env:
+          BASE_VER: ${{ steps.download.outputs.base_ver }}
         run: |
           set -euo pipefail
           mkdir -p dist
+          DATE=$(date +%Y%m%d)
           found=0
           for f in out/*.img; do
             [ -e "$f" ] || continue
             found=1
-            xz -T0 -9 -c "$f" > "dist/$(basename "$f").xz"
+            OUTNAME="ynh990-${BASE_VER}-${DATE}-lite.img.xz"
+            xz -T0 -9 -c "$f" > "dist/${OUTNAME}"
+            echo "release_name=${OUTNAME}" >> "$GITHUB_OUTPUT"
           done
           [ "$found" = "1" ] || { echo "❌ out/ 下没有生成的镜像"; exit 1; }
           ls -lh dist/
@@ -75,15 +120,17 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ROOT_SIZE_INPUT: ${{ github.event.inputs.root_size }}
+          BASE_VER: ${{ steps.download.outputs.base_ver }}
+          BASE_VER_INPUT: ${{ github.event.inputs.fnnas_version }}
         run: |
           set -euo pipefail
           TAG="fnos_$(date +%Y%m%d)"
           NOTES="YNH-990 飞牛 fnOS 定制镜像（Lite）
-          - 目标板卡: YNH-990 (RK3399)
-          - 基础镜像: ophub/fnnas arm64
+          - 目标板卡: YNH-990 (RK3399，兼容 Rock Pi 4B 生态)
+          - 基础镜像: ophub/fnnas arm64 Rockchip 版 (版本 ${BASE_VER})
           - rootfs 大小: ${ROOT_SIZE_INPUT} GiB
           - 定制内容: AP6236 WiFi 修复 + 系统优化（sysctl / docker 日志 / 首启调优）
-          - 刷写说明与致谢见仓库 README"
+          - 改造自 mingxiaoyu/rockchip-fnos，致谢原作者与原项目"
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/*.img.xz --repo "$GITHUB_REPOSITORY" --clobber
           else
