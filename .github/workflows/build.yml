@@ -1,16 +1,16 @@
 name: Build YNH-990 fnOS Image
 
 # 手动触发：拉取 ophub/fnnas 官方 arm64 基础镜像（Rockchip 版），打入 YNH-990 的 U-Boot / DTB / 定制层，
-# 产出 ynh990-<官方版本>-<日期>-lite.img.xz 并发布到 Release。
+# 产出 ynh-990-<官方版本>-<日期>-lite.img.xz 并发布到 Release；默认版本线 692。
 # 基础镜像选取逻辑严格对齐上游项目 mingxiaoyu/rockchip-fnos。
 
 on:
   workflow_dispatch:
     inputs:
       fnnas_version:
-        description: "飞牛官方基础镜像版本（如 692 / 1253，留空=自动选最新 Rockchip 版）"
+        description: "基础镜像版本线，默认 692（RK3399 可开机线，内核 6.12.41 内置 brcmfmac）；1253 线内核未编入 brcmfmac 且历史上有黑屏记录，不建议"
         required: false
-        default: ""
+        default: "692"
       root_size:
         description: "rootfs 盘阈值 (GiB)，默认 28；实测不改变 rootfs 实际大小，详见 docs/02 §2.7"
         required: false
@@ -62,15 +62,15 @@ jobs:
           echo "可选 Rockchip 基础镜像："
           echo "$CANDIDATES"
 
-          if [ -n "${WANT:-}" ]; then
-            URL=$(echo "$CANDIDATES" | grep -- "$WANT" | sort -V | tail -n 1 || true)
-            if [ -z "${URL:-}" ]; then
-              echo "❌ 未找到匹配版本 '${WANT}' 的 Rockchip 基础镜像"
-              exit 1
-            fi
-          else
-            URL=$(echo "$CANDIDATES" | sort -V | tail -n 1)
+          # 默认走 692 线（RK3399 可开机、内核 6.12.41 内置 brcmfmac）
+          WANT="${WANT:-692}"
+          URL=$(echo "$CANDIDATES" | grep -E "_${WANT}\.img\.xz$" | sort -V | tail -n 1 || true)
+          if [ -z "${URL:-}" ]; then
+            echo "❌ 未找到版本线 '${WANT}' 的 Rockchip 基础镜像"
+            echo "$CANDIDATES"
+            exit 1
           fi
+          echo "版本线: ${WANT}"
 
           BASE_NAME=$(basename "$URL")
           # 从 fnnas-official-arm64-image_rockchip_692.img.xz 提取版本号 692
@@ -109,7 +109,7 @@ jobs:
           for f in out/*.img; do
             [ -e "$f" ] || continue
             found=1
-            OUTNAME="ynh990-${BASE_VER}-${DATE}-lite.img.xz"
+            OUTNAME="ynh-990-${BASE_VER}-${DATE}-lite.img.xz"
             xz -T0 -9 -c "$f" > "dist/${OUTNAME}"
             echo "release_name=${OUTNAME}" >> "$GITHUB_OUTPUT"
           done
