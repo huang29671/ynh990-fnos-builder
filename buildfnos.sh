@@ -151,7 +151,7 @@ RESIZE_ROOTFS_PATH="$ROOT_MOUNT/usr/trim/bin/resize-rootfs.sh"
 if [[ -f "$RESIZE_ROOTFS_PATH" ]]; then
   echo "✏️ 修改 resize-rootfs.sh (目标大小: ${ROOT_SIZE}GiB)"
   # 只替换第一处独立出现的 64（原始大小），避免误伤其它含 64 的数值（如 65536）
-  sudo sed -i -E "0,/(^|[^0-9])64([^0-9]|\$)/s//\\1${ROOT_SIZE}\\2/" "$RESIZE_ROOTFS_PATH" || { echo "❌ 修改 resize-rootfs.sh 失败"; exit 1; }
+  sudo sed -i -E "0,/\b64\b/s/\b64\b/${ROOT_SIZE}/" "$RESIZE_ROOTFS_PATH" || { echo "❌ 修改 resize-rootfs.sh 失败"; exit 1; }
 else
   echo "⚠️ 未找到 resize-rootfs.sh，rootfs 保持原大小"
 fi
