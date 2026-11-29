@@ -41,14 +41,26 @@ backup_if_exists() {
   cp -a "$src" "$BACKUP_DIR/$rel" 2>/dev/null && say "  💾 备份 $rel"
 }
 
-# 固件目录（兼容 usrmerge 布局）
-FW_DIR="$ROOT_MOUNT/lib/firmware"
-[[ -d "$FW_DIR" ]] || FW_DIR="$ROOT_MOUNT/usr/lib/firmware"
+# 固件目录解析：必须落在镜像内的真实目录
+# （fnOS 是 usrmerge，/lib 是指向 /usr/lib 的绝对软链；直接 -d 判断会被宿主机的
+#  /usr/lib/firmware 误导，导致误判"镜像里没有固件"甚至写坏宿主）
+resolve_fwdir() {
+  local p parent
+  for p in "$ROOT_MOUNT/usr/lib/firmware" "$ROOT_MOUNT/lib/firmware"; do
+    parent="${p%%/firmware}"
+    if [[ -d "$p" ]] && [[ ! -L "$parent" ]]; then
+      echo "$p"; return 0
+    fi
+  done
+  echo "$ROOT_MOUNT/usr/lib/firmware"
+}
+FW_DIR="$(resolve_fwdir)"
 FW_BRCM="$FW_DIR/brcm"
 
 # ---------- P1: clm_blob 补齐 ----------
 polish_clm_blob() {
   say "🔧 P1 clm_blob 补齐（AP6236 / BCM43430b0）"
+  say "  ℹ️ 固件目录：$FW_BRCM"
   if [[ ! -d "$FW_BRCM" ]]; then
     warn "未找到 brcm 固件目录，跳过 P1"
     return 0
@@ -62,6 +74,7 @@ polish_clm_blob() {
   done
   if [[ -z "$src" ]]; then
     warn "镜像内没有可用的 clm_blob 源文件，跳过 P1（2.4G 可能仍限 1-11 信道）"
+    warn "现有 43430b0 文件：$(ls "$FW_BRCM" 2>/dev/null | grep -c 43430b0) 个"
     return 0
   fi
   say "  ℹ️ clm_blob 源：$(basename "$src")（$(stat -c%s "$src") 字节）"
