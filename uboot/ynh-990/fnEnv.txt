@@ -1,0 +1,2 @@
+bootargs=root=LABEL=ROOTFS rootfstype=ext4 rootwait rw earlycon=uart8250,mmio32,0xff1a0000 console=ttyFIQ0 console=tty1
+bootdelay=1
