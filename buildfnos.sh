@@ -3,7 +3,7 @@
 # YNH-990 飞牛 fnOS 定制镜像打包脚本
 #   基础镜像：ophub/fnnas (arm64)
 #   目标板卡：YNH-990（RK3399 商显板，与 Rock Pi 4B 生态兼容）
-#   定制层：AP6236 WiFi 修复 + 系统优化（开关集中在 build.conf）
+#   定制层：仅 AP6236 WiFi 修复（开关集中在 build.conf；系统优化层已于 2026-11-29 移除）
 # 用法：
 #   DEVICE=ynh-990 [ROOT_SIZE=48] ./buildfnos.sh
 # 需要 sudo 权限（dd / mount / losetup）
