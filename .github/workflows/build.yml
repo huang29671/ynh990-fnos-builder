@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       root_size:
-        description: "rootfs 目标大小 (GiB)"
+        description: "rootfs 盘阈值 (GiB)，默认 28；实测不改变 rootfs 实际大小，详见 docs/02 §2.7"
         required: false
-        default: "48"
+        default: "28"
 
 permissions:
   contents: write

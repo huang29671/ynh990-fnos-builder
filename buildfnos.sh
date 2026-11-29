@@ -5,7 +5,7 @@
 #   目标板卡：YNH-990（RK3399 商显板，与 Rock Pi 4B 生态兼容）
 #   定制层：AP6236 WiFi 修复 + 系统优化（开关集中在 build.conf）
 # 用法：
-#   DEVICE=ynh-990 [ROOT_SIZE=48] ./buildfnos.sh
+#   DEVICE=ynh-990 [ROOT_SIZE=28] ./buildfnos.sh
 # 需要 sudo 权限（dd / mount / losetup）
 # ============================================================
 
@@ -25,7 +25,7 @@ IMG_DIR="fnnas-arm64"
 OUT_DIR="$(pwd)/out"
 UBOOT_PATH="$SCRIPT_DIR/uboot/$DEVICE_LC"
 
-ROOT_SIZE="${ROOT_SIZE:-48}"   # GiB
+ROOT_SIZE="${ROOT_SIZE:-28}"   # GiB，仅替换 resize-rootfs.sh 里第一处 64（盘阈值），不改变 rootfs 实际大小
 
 ROOT_MOUNT="/mnt/ynh990_root"
 BOOT_MOUNT="/mnt/ynh990_boot"
