@@ -180,6 +180,32 @@ system_tune() {
 }
 
 # ------------------------------------------------------------
+# 2.5 扩容脚本探针（只读）：把镜像内 resize-rootfs.sh 的真实目标值打到日志
+#     用途：确认 buildfnos.sh 的 sed 是否真的改到了值，刷机后不必盲猜
+# ------------------------------------------------------------
+partition_probe() {
+  local f="$ROOT_MOUNT/usr/trim/bin/resize-rootfs.sh"
+  say "🔍 扩容脚本探针"
+  if [[ ! -f "$f" ]]; then
+    warn "镜像内无 /usr/trim/bin/resize-rootfs.sh，首启不会自动扩容"
+    return 0
+  fi
+  local n64
+  n64=$(grep -c '64' "$f" 2>/dev/null || true)
+  say "  resize-rootfs.sh 大小 $(wc -c < "$f") 字节，含 '64' 的行数: ${n64:-0}"
+  local l
+  while IFS= read -r l; do
+    [[ -n "$l" ]] && say "    $l"
+  done < <(grep -nE 'target_disk_size_gb=|target_partition_gb=|need_resize_to_full_disk|Not the last partition' "$f" 2>/dev/null || true)
+  {
+    echo "resize_probe=${STAMP}"
+    grep -nE 'target_disk_size_gb=|target_partition_gb=' "$f" 2>/dev/null | sed 's/^/  /'
+    echo "  lines_with_64=${n64:-0}"
+  } >> "$ROOT_MOUNT/etc/ynh990-release"
+  say "🔍 探针完成（结果已追加到 /etc/ynh990-release）"
+}
+
+# ------------------------------------------------------------
 # 3. 镜像标识（刷机后可一眼确认这是哪个包）
 # ------------------------------------------------------------
 stamp_image() {
@@ -196,6 +222,7 @@ stamp_image() {
 [[ "$WIFI_FIX" == "1" ]] && wifi_fix
 [[ "$SYS_TUNE" == "1" ]] && system_tune
 stamp_image
+partition_probe
 
 say "✅ 定制层注入完成（备份目录: /root/${BACKUP_DIR_NAME}-${STAMP}）"
 exit 0
