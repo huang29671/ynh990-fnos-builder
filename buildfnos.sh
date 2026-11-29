@@ -114,19 +114,32 @@ BOOT_PART="${LOOP_DEVICE}p1"
 [[ -e "$BOOT_PART" ]] || BOOT_PART="${LOOP_DEVICE}1"
 [[ -e "$BOOT_PART" ]] || { echo "❌ boot 分区不存在"; exit 1; }
 
-# boot 分区是 FAT32，官方镜像内常带“脏位”（未正常卸载），直接写会报
-# "Structure needs cleaning"，先跑一次 fsck 清脏位再挂载
-BOOT_FSTYPE=$(sudo blkid -o value -s TYPE "$BOOT_PART" 2>/dev/null || true)
-case "$BOOT_FSTYPE" in
-  vfat|fat|msdos)
-    echo "🧹 清理 boot 分区 FAT 脏位 (fsck.vfat)"
-    sudo fsck.vfat -a -w "$BOOT_PART" || true
-    ;;
-esac
+# 官方镜像的分区常带“脏位”（未正常卸载），直接写会报 "Structure needs cleaning"，
+# 挂载前先按文件系统类型跑一次 fsck 清理；类型未知时两个 fsck 各自会拒绝不匹配的分区，安全
+fix_partition_fs() {
+  local part="$1" fs
+  fs=$(sudo blkid -o value -s TYPE "$part" 2>/dev/null || true)
+  echo "🧹 清理分区 $part（文件系统: ${fs:-未知}）"
+  case "$fs" in
+    vfat|fat|msdos) sudo fsck.vfat -a -w "$part" || true ;;
+    ext2|ext3|ext4) sudo e2fsck -fy "$part" || true ;;
+    *)
+      sudo e2fsck -fy "$part" || true
+      sudo fsck.vfat -a -w "$part" || true
+      ;;
+  esac
+}
+fix_partition_fs "$BOOT_PART"
 sudo mount -o rw "$BOOT_PART" "$BOOT_MOUNT" || { echo "❌ 挂载 boot 分区失败"; exit 1; }
 
 echo "✏️ 替换 boot 分区 fnEnv.txt"
-sudo cp -f "$UBOOT_PATH/fnEnv.txt" "$BOOT_MOUNT/fnEnv.txt" || { echo "❌ 写入 fnEnv.txt 失败"; exit 1; }
+if ! sudo cp -f "$UBOOT_PATH/fnEnv.txt" "$BOOT_MOUNT/fnEnv.txt" 2>/dev/null; then
+  echo "⚠️ 首次写入失败，重新 fsck 并重挂载后重试"
+  sudo umount "$BOOT_MOUNT" 2>/dev/null || true
+  fix_partition_fs "$BOOT_PART"
+  sudo mount -o rw "$BOOT_PART" "$BOOT_MOUNT" || { echo "❌ 重新挂载 boot 分区失败"; exit 1; }
+  sudo cp -f "$UBOOT_PATH/fnEnv.txt" "$BOOT_MOUNT/fnEnv.txt" || { echo "❌ 写入 fnEnv.txt 失败"; exit 1; }
+fi
 
 EXTLINUX_CONF_PATH="$BOOT_MOUNT/extlinux/extlinux.conf"
 UBOOT_EXTLINUX_PATH="$UBOOT_PATH/extlinux.conf"
@@ -153,10 +166,10 @@ ROOT_PART="${LOOP_DEVICE}p2"
 [[ -e "$ROOT_PART" ]] || ROOT_PART="${LOOP_DEVICE}2"
 [[ -e "$ROOT_PART" ]] || { echo "❌ root 分区不存在"; exit 1; }
 
-sudo mount "$ROOT_PART" "$ROOT_MOUNT" || {
-  echo "🧹 root 分区挂载失败，尝试 e2fsck 修复后重试"
-  sudo e2fsck -fy "$ROOT_PART" || true
-  sudo mount "$ROOT_PART" "$ROOT_MOUNT" || { echo "❌ 挂载 root 分区失败"; exit 1; }
+sudo mount -o rw "$ROOT_PART" "$ROOT_MOUNT" || {
+  echo "🧹 root 分区挂载失败，fsck 后重试"
+  fix_partition_fs "$ROOT_PART"
+  sudo mount -o rw "$ROOT_PART" "$ROOT_MOUNT" || { echo "❌ 挂载 root 分区失败"; exit 1; }
 }
 
 RESIZE_ROOTFS_PATH="$ROOT_MOUNT/usr/trim/bin/resize-rootfs.sh"
