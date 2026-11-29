@@ -128,8 +128,8 @@ jobs:
           NOTES="YNH-990 飞牛 fnOS 定制镜像（Lite）
           - 目标板卡: YNH-990 (RK3399，兼容 Rock Pi 4B 生态)
           - 基础镜像: ophub/fnnas arm64 Rockchip 版 (版本 ${BASE_VER})
-          - rootfs 大小: ${ROOT_SIZE_INPUT} GiB
-          - 定制内容: AP6236 WiFi 修复 + 系统优化（sysctl / docker 日志 / 首启调优）
+          - root_size 盘阈值: ${ROOT_SIZE_INPUT} GiB（仅影响扩容脚本阈值，不改变 / 实际大小，见 docs/02 §2.7）
+          - 定制内容: 仅 AP6236 WiFi 修复（固件 + modprobe 别名 + 无线省电关闭）+ 板卡 DTB 与引导就地修正
           - 改造自 mingxiaoyu/rockchip-fnos，致谢原作者与原项目"
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/*.img.xz --repo "$GITHUB_REPOSITORY" --clobber
