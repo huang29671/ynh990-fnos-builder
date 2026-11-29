@@ -114,20 +114,28 @@ BOOT_PART="${LOOP_DEVICE}p1"
 [[ -e "$BOOT_PART" ]] || BOOT_PART="${LOOP_DEVICE}1"
 [[ -e "$BOOT_PART" ]] || { echo "❌ boot 分区不存在"; exit 1; }
 
-sudo mount "$BOOT_PART" "$BOOT_MOUNT" || { echo "❌ 挂载 boot 分区失败"; exit 1; }
+# boot 分区是 FAT32，官方镜像内常带“脏位”（未正常卸载），直接写会报
+# "Structure needs cleaning"，先跑一次 fsck 清脏位再挂载
+BOOT_FSTYPE=$(sudo blkid -o value -s TYPE "$BOOT_PART" 2>/dev/null || true)
+case "$BOOT_FSTYPE" in
+  vfat|fat|msdos)
+    echo "🧹 清理 boot 分区 FAT 脏位 (fsck.vfat)"
+    sudo fsck.vfat -a -w "$BOOT_PART" || true
+    ;;
+esac
+sudo mount -o rw "$BOOT_PART" "$BOOT_MOUNT" || { echo "❌ 挂载 boot 分区失败"; exit 1; }
 
 echo "✏️ 替换 boot 分区 fnEnv.txt"
-sudo cp "$UBOOT_PATH/fnEnv.txt" "$BOOT_MOUNT/fnEnv.txt" || { echo "❌ 写入 fnEnv.txt 失败"; exit 1; }
+sudo cp -f "$UBOOT_PATH/fnEnv.txt" "$BOOT_MOUNT/fnEnv.txt" || { echo "❌ 写入 fnEnv.txt 失败"; exit 1; }
 
 EXTLINUX_CONF_PATH="$BOOT_MOUNT/extlinux/extlinux.conf"
 UBOOT_EXTLINUX_PATH="$UBOOT_PATH/extlinux.conf"
-if [[ -f "$EXTLINUX_CONF_PATH" && -f "$UBOOT_EXTLINUX_PATH" ]]; then
-  echo "✏️ 替换 extlinux/extlinux.conf"
-  sudo cp "$UBOOT_EXTLINUX_PATH" "$EXTLINUX_CONF_PATH" || { echo "❌ 写入 extlinux.conf 失败"; exit 1; }
-elif [[ -f "$EXTLINUX_CONF_PATH" ]]; then
-  echo "ℹ️ $UBOOT_EXTLINUX_PATH 不存在，沿用镜像自带 extlinux.conf"
+if [[ -f "$UBOOT_EXTLINUX_PATH" ]]; then
+  sudo mkdir -p "$(dirname "$EXTLINUX_CONF_PATH")"
+  echo "✏️ 写入 extlinux/extlinux.conf"
+  sudo cp -f "$UBOOT_EXTLINUX_PATH" "$EXTLINUX_CONF_PATH" || { echo "❌ 写入 extlinux.conf 失败"; exit 1; }
 else
-  echo "ℹ️ 未找到 $EXTLINUX_CONF_PATH，跳过处理"
+  echo "ℹ️ 仓库未提供 extlinux.conf，沿用镜像自带配置"
 fi
 
 # 强制覆盖 DTB：飞牛原版自带的 RK3399 DTB 与 YNH-990 板卡不匹配，会导致 WiFi 与网口异常
@@ -145,7 +153,11 @@ ROOT_PART="${LOOP_DEVICE}p2"
 [[ -e "$ROOT_PART" ]] || ROOT_PART="${LOOP_DEVICE}2"
 [[ -e "$ROOT_PART" ]] || { echo "❌ root 分区不存在"; exit 1; }
 
-sudo mount "$ROOT_PART" "$ROOT_MOUNT" || { echo "❌ 挂载 root 分区失败"; exit 1; }
+sudo mount "$ROOT_PART" "$ROOT_MOUNT" || {
+  echo "🧹 root 分区挂载失败，尝试 e2fsck 修复后重试"
+  sudo e2fsck -fy "$ROOT_PART" || true
+  sudo mount "$ROOT_PART" "$ROOT_MOUNT" || { echo "❌ 挂载 root 分区失败"; exit 1; }
+}
 
 RESIZE_ROOTFS_PATH="$ROOT_MOUNT/usr/trim/bin/resize-rootfs.sh"
 if [[ -f "$RESIZE_ROOTFS_PATH" ]]; then
