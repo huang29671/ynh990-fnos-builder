@@ -1,0 +1,91 @@
+name: Build YNH-990 fnOS Image
+
+# 手动触发：拉取 ophub/fnnas 官方 arm64 基础镜像，打入 YNH-990 的 U-Boot / DTB / 定制层，
+# 产出 ynh-990_<日期>_lite.img.xz 并发布到 Release。
+
+on:
+  workflow_dispatch:
+    inputs:
+      root_size:
+        description: "rootfs 目标大小 (GiB)"
+        required: false
+        default: "48"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-ynh990-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: 检出仓库
+        uses: actions/checkout@v4
+
+      - name: 安装依赖
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xz-utils jq curl
+
+      - name: 下载飞牛基础镜像
+        run: |
+          set -euo pipefail
+          mkdir -p fnnas-arm64
+          API="https://api.github.com/repos/ophub/fnnas/releases/tags/fnnas_base_image"
+          URL=$(curl -fsSL -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" "$API" \
+                | jq -r '[.assets[].browser_download_url | select(test("\\.img\\.xz$"))][0] // empty')
+          if [ -z "${URL:-}" ]; then
+            echo "❌ 未在 ophub/fnnas 的 fnnas_base_image 发布中找到 .img.xz 资产"
+            exit 1
+          fi
+          echo "下载: $URL"
+          curl -fL --retry 3 --connect-timeout 30 -o base.img.xz "$URL"
+          xz -dc base.img.xz > fnnas-arm64/fnnas-arm64.img
+          rm -f base.img.xz
+          ls -lh fnnas-arm64/
+
+      - name: 构建镜像
+        env:
+          ROOT_SIZE: ${{ github.event.inputs.root_size }}
+        run: |
+          set -euo pipefail
+          chmod +x buildfnos.sh overlay/scripts/apply-overlay.sh
+          sudo -E env "ROOT_SIZE=${ROOT_SIZE}" "DEVICE=ynh-990" bash buildfnos.sh
+          ls -lh out/
+
+      - name: 压缩为 xz
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          found=0
+          for f in out/*.img; do
+            [ -e "$f" ] || continue
+            found=1
+            xz -T0 -9 -c "$f" > "dist/$(basename "$f").xz"
+          done
+          [ "$found" = "1" ] || { echo "❌ out/ 下没有生成的镜像"; exit 1; }
+          ls -lh dist/
+
+      - name: 发布到 Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ROOT_SIZE_INPUT: ${{ github.event.inputs.root_size }}
+        run: |
+          set -euo pipefail
+          TAG="fnos_$(date +%Y%m%d)"
+          NOTES="YNH-990 飞牛 fnOS 定制镜像（Lite）
+          - 目标板卡: YNH-990 (RK3399)
+          - 基础镜像: ophub/fnnas arm64
+          - rootfs 大小: ${ROOT_SIZE_INPUT} GiB
+          - 定制内容: AP6236 WiFi 修复 + 系统优化（sysctl / docker 日志 / 首启调优）
+          - 刷写说明与致谢见仓库 README"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.img.xz --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" dist/*.img.xz --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes "$NOTES"
+          fi
