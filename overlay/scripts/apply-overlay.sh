@@ -18,7 +18,6 @@ OVERLAY_SRC="$HERE/rootfs"
 CONF="$(dirname "$HERE")/build.conf"
 [[ -f "$CONF" ]] && source "$CONF"
 WIFI_FIX="${WIFI_FIX:-1}"
-SYS_TUNE="${SYS_TUNE:-1}"
 WIFI_FW_REPO="${WIFI_FW_REPO:-armbian/firmware}"
 WIFI_FW_BRANCH="${WIFI_FW_BRANCH:-master}"
 WIFI_FW_BIN="${WIFI_FW_BIN:-brcmfmac43430b0-sdio.bin}"
@@ -148,14 +147,14 @@ wifi_fix() {
 }
 
 # ------------------------------------------------------------
-# 2. 系统优化：把 overlay/rootfs 覆盖进镜像 + enable 首启单元
+# 2. 覆盖层写入：仅 WiFi 相关文件（modprobe 配置 + 省电关闭单元）
 # ------------------------------------------------------------
-system_tune() {
-  say "🛠 系统优化层写入"
+overlay_copy() {
   if [[ ! -d "$OVERLAY_SRC" ]]; then
     warn "overlay/rootfs 不存在，跳过"
     return 0
   fi
+  say "📦 写入 overlay/rootfs（WiFi 相关）"
   local f rel
   while IFS= read -r f; do
     rel="${f#"$OVERLAY_SRC"/}"
@@ -164,45 +163,16 @@ system_tune() {
     cp -a "$f" "$ROOT_MOUNT/$rel" && say "  写入 /$rel"
   done < <(find "$OVERLAY_SRC" -type f)
 
-  # 用符号链接 enable 单元，不需要 chroot
   local wants="$ROOT_MOUNT/etc/systemd/system/multi-user.target.wants"
   mkdir -p "$wants"
   local unit link
-  for unit in ynh990-firstboot-tune.service ynh990-wifi-powersave-off.service; do
+  for unit in ynh990-wifi-powersave-off.service; do
     if [[ -f "$ROOT_MOUNT/etc/systemd/system/$unit" ]]; then
       link="$wants/$unit"
       [[ -e "$link" ]] || ln -s "/etc/systemd/system/$unit" "$link"
       say "  已 enable $unit"
     fi
   done
-
-  chmod +x "$ROOT_MOUNT/usr/local/sbin/ynh990-firstboot-tune.sh" 2>/dev/null || true
-}
-
-# ------------------------------------------------------------
-# 2.5 扩容脚本探针（只读）：把镜像内 resize-rootfs.sh 的真实目标值打到日志
-#     用途：确认 buildfnos.sh 的 sed 是否真的改到了值，刷机后不必盲猜
-# ------------------------------------------------------------
-partition_probe() {
-  local f="$ROOT_MOUNT/usr/trim/bin/resize-rootfs.sh"
-  say "🔍 扩容脚本探针"
-  if [[ ! -f "$f" ]]; then
-    warn "镜像内无 /usr/trim/bin/resize-rootfs.sh，首启不会自动扩容"
-    return 0
-  fi
-  local n64
-  n64=$(grep -c '64' "$f" 2>/dev/null || true)
-  say "  resize-rootfs.sh 大小 $(wc -c < "$f") 字节，含 '64' 的行数: ${n64:-0}"
-  local l
-  while IFS= read -r l; do
-    [[ -n "$l" ]] && say "    $l"
-  done < <(grep -nE 'target_disk_size_gb=|target_partition_gb=|need_resize_to_full_disk|Not the last partition' "$f" 2>/dev/null || true)
-  {
-    echo "resize_probe=${STAMP}"
-    grep -nE 'target_disk_size_gb=|target_partition_gb=' "$f" 2>/dev/null | sed 's/^/  /'
-    echo "  lines_with_64=${n64:-0}"
-  } >> "$ROOT_MOUNT/etc/ynh990-release"
-  say "🔍 探针完成（结果已追加到 /etc/ynh990-release）"
 }
 
 # ------------------------------------------------------------
@@ -214,15 +184,13 @@ stamp_image() {
     echo "build_time=${STAMP}"
     echo "device=${DEVICE_LC}"
     echo "wifi_fix=${WIFI_FIX}"
-    echo "sys_tune=${SYS_TUNE}"
   } > "$ROOT_MOUNT/etc/ynh990-release"
   say "🏷 已写入 /etc/ynh990-release"
 }
 
 [[ "$WIFI_FIX" == "1" ]] && wifi_fix
-[[ "$SYS_TUNE" == "1" ]] && system_tune
+[[ "$WIFI_FIX" == "1" ]] && overlay_copy
 stamp_image
-partition_probe
 
 say "✅ 定制层注入完成（备份目录: /root/${BACKUP_DIR_NAME}-${STAMP}）"
 exit 0

@@ -2,7 +2,7 @@
 
 面向 **YNH-990（RK3399 商显板）** 的飞牛 fnOS 定制镜像一键构建仓库。
 以 [ophub/fnnas](https://github.com/ophub/fnnas) 官方 arm64 基础镜像为底，注入板卡专用 U-Boot / DTB 引导三件套，
-并叠加 **AP6236 WiFi 修复** 与 **系统调优** 两层定制，最终产出可直接刷写的 `ynh-990_<日期>_lite.img.xz`。
+并只叠加 **AP6236 WiFi 修复** 一层定制（其余保持基础镜像原样，与上游项目一致），最终产出可直接刷写的 `ynh-990_<日期>_lite.img.xz`。
 
 > 本仓库只服务一块板子：YNH-990。不追求通用性，也不保留其它设备的适配目录。
 
@@ -29,8 +29,7 @@
 - **引导文件**：采用 RK3399 **Group B** 三件套 `idbloader.bin` / `uboot.img` / `trust.bin`，按扇区偏移写入镜像。
   - 偏移：idbloader `seek=64`、uboot `seek=16384`、trust `seek=24576`（单位 512B）。
   - Group A（`idbloader.img` + `u-boot.itb`）在本板卡会导致 PMIC 初始化异常与 WiFi 供电失效，故**只提供 Group B**，脚本也不提供切换开关。
-- **`fnEnv.txt`**：覆盖 boot 分区同名文件，锁定 `root=LABEL=ROOTFS` 与控制台参数。
-- **`extlinux/extlinux.conf`**：启动项与设备树路径以仓库内版本为准。
+- **`extlinux/extlinux.conf` 就地修正**：仓库不再提供整份配置文件，只对镜像自带的那份做两处改动——`devicetree` 指向 `/dtb/rockchip/rk3399-rock-pi-4b.dtb`、`earlycon` 串口基址 `0xfe660000` 改为 RK3399 的 `0xff1a0000`；`kernel` / `root=` / `console` 等行一律保持基础镜像原值（避免换内核版本线后写死路径导致不开机）。
 - **DTB 强制覆盖**：`/dtb/rockchip/rk3399-rock-pi-4b.dtb`。飞牛原版自带的 RK3399 DTB 与 YNH-990 板卡不匹配，不覆盖会出现 WiFi 起不来、网口异常。
 
 ### 2. 无线修复层（`WIFI_FIX=1`）
@@ -44,16 +43,15 @@ AP6236 的固件与 NVRAM 在飞牛原版镜像中缺失或命名不匹配，驱
 - 写入 `/etc/modprobe.d/ynh990-brcmfmac.conf`：`roamoff=1 feature_disable=0x82000`（关驱动侧漫游与商显板不需要的特性，避免单 AP 环境反复扫描掉线）；
 - 注入清单固化为 `/etc/ynh990-wifi.txt`，刷机后可逐项核对。
 
-### 3. 系统优化层（`SYS_TUNE=1`）
+### 3. WiFi 相关配套（不碰系统调优）
 
 | 文件 | 作用 |
 | --- | --- |
-| `/etc/sysctl.d/99-ynh990.conf` | 内存/文件句柄/网络并发调优，`kernel.panic=10` 过热宕机自恢复 |
-| `/etc/docker/daemon.json` | 容器日志轮转（10m × 3）+ `live-restore`，防止 eMMC 被日志写爆 |
-| `/etc/systemd/system/ynh990-firstboot-tune.service` | 首次开机一次性调优（BBR、WiFi 省电关闭、基线记录） |
-| `/usr/local/sbin/ynh990-firstboot-tune.sh` | 上述单元的执行体，失败不阻塞开机 |
+| `/etc/modprobe.d/ynh990-brcmfmac.conf` | 驱动参数：`roamoff=1 feature_disable=0x82000` |
 | `/etc/systemd/system/ynh990-wifi-powersave-off.service` | 每次开机都关掉无线省电，避免 NAS 断流抖动 |
-| `/etc/ynh990-release` | 镜像标识（构建时间、设备、开关状态） |
+| `/etc/ynh990-release` | 镜像标识（构建时间、设备、WiFi 开关状态） |
+
+`sysctl` / `docker daemon.json` / 首启调优单元等系统层改动已全部移除，不做与本板卡 WiFi 无关的注入。
 
 所有被覆盖的镜像内文件都会先备份到 `/root/ynh990-lite-backup-<时间戳>/`，并留下同名 `.log` 构建日志。
 
@@ -85,11 +83,10 @@ DEVICE=ynh-990 ROOT_SIZE=48 sudo -E bash buildfnos.sh
 ls -lh out/ynh-990_<日期>_lite.img
 ```
 
-关闭某一层定制：
+关闭 WiFi 修复层（纯净包，只换引导）：
 
 ```bash
 WIFI_FIX=0 DEVICE=ynh-990 sudo -E bash buildfnos.sh
-SYS_TUNE=0 DEVICE=ynh-990 sudo -E bash buildfnos.sh
 ```
 
 ---
@@ -104,10 +101,8 @@ SYS_TUNE=0 DEVICE=ynh-990 sudo -E bash buildfnos.sh
 ├── docs/BUILD.md                 # 构建与刷写细节、排障
 ├── overlay/
 │   ├── rootfs/                   # 直接覆盖进镜像 rootfs 的文件
-│   └── scripts/apply-overlay.sh  # 定制层注入脚本（WiFi 修复 + 系统优化）
+│   └── scripts/apply-overlay.sh  # 定制层注入脚本（仅 WiFi 修复）
 ├── uboot/ynh-990/                # 本板卡唯一的引导文件目录
-│   ├── extlinux.conf
-│   ├── fnEnv.txt
 │   ├── idbloader.bin
 │   ├── uboot.img
 │   ├── trust.bin
@@ -116,7 +111,7 @@ SYS_TUNE=0 DEVICE=ynh-990 sudo -E bash buildfnos.sh
 └── LICENSE
 ```
 
-`uboot/ynh-990/rk3399-rock-pi-4b.dtb` 的文件名与 `extlinux.conf` 里的 `devicetree` 路径必须保持一致；
+`uboot/ynh-990/rk3399-rock-pi-4b.dtb` 会覆盖到镜像的 `/dtb/rockchip/`，脚本就地修正 `extlinux.conf` 时正是指向这个路径；
 它来自 Rock Pi 4B 的内核设备树，改名会导致内核找不到设备树（`compatible` 名同理，属于设备树内部标识，脚本中保留原值是有意为之）。
 
 ---
@@ -125,7 +120,7 @@ SYS_TUNE=0 DEVICE=ynh-990 sudo -E bash buildfnos.sh
 
 1. 解压得到 `.img`；
 2. 用 balenaEtcher / Rufus / `dd` 写入 eMMC 或 TF 卡（写 TF 卡时把板卡设为 TF 启动）；
-3. 首次开机自动扩容并执行首启调优，约 1~2 分钟；
+3. 首次开机自动扩容，约 1~2 分钟；
 4. 验证：
    ```bash
    cat /etc/ynh990-release        # 镜像标识
@@ -143,7 +138,7 @@ SYS_TUNE=0 DEVICE=ynh-990 sudo -E bash buildfnos.sh
 - **原作者：[mingxiaoyu](https://github.com/mingxiaoyu)**
 - **原项目：[mingxiaoyu/rockchip-fnos](https://github.com/mingxiaoyu/rockchip-fnos)（FnOS Custom Image Builder）**
 
-感谢原作者把 ARM 板卡刷飞牛这条路走通并开源，本仓库只是在此基础上按 YNH-990 单板需求做了删减、改名与定制层强化。
+感谢原作者把 ARM 板卡刷飞牛这条路走通并开源，本仓库只是在此基础上按 YNH-990 单板需求换了引导三件套与 WiFi 固件，其余一律跟随上游。
 
 同时感谢：
 

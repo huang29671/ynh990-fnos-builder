@@ -13,19 +13,19 @@
 ## 二、构建流程（脚本实际做了什么）
 
 ```
-1. 校验 uboot/ynh-990/ 下 fnEnv.txt + idbloader.bin + uboot.img + trust.bin + *.dtb 齐全且非空
+1. 校验 uboot/ynh-990/ 下 idbloader.bin + uboot.img + trust.bin + *.dtb 齐全且非空
 2. 复制基础镜像到 out/ynh-990_<日期>_lite.img
 3. dd 注入引导（512B 扇区）
      idbloader.bin -> seek=64
      uboot.img     -> seek=16384
      trust.bin     -> seek=24576
 4. losetup 挂载 p1（boot）
-     - 覆盖 fnEnv.txt
-     - 覆盖 extlinux/extlinux.conf（镜像内存在时才覆盖）
-     - 强制覆盖 dtb/rockchip/rk3399-rock-pi-4b.dtb
+     - 就地修正 extlinux/extlinux.conf：devicetree -> /dtb/rockchip/rk3399-rock-pi-4b.dtb，earlycon 串口地址 0xfe660000 -> 0xff1a0000
+       （kernel / root= / console 等行不动，原文件另存 .bak-ynh990）
+     - 覆盖 dtb/rockchip/rk3399-rock-pi-4b.dtb
 5. 挂载 p2（rootfs）
      - 改写 /usr/trim/bin/resize-rootfs.sh 中的目标大小
-     - 调 overlay/scripts/apply-overlay.sh 注入 WiFi 与系统优化
+     - 调 overlay/scripts/apply-overlay.sh 注入 WiFi 修复与配套单元（不做系统调优）
 6. 卸载、收尾、输出 out/*.img
 ```
 
@@ -36,7 +36,6 @@
 | `DEVICE` | `ynh-990` | 设备目录名，同时决定产物文件名前缀 |
 | `ROOT_SIZE` | `48` | rootfs 目标大小（GiB） |
 | `WIFI_FIX` | `1` | 是否执行 AP6236 固件修复 |
-| `SYS_TUNE` | `1` | 是否覆盖系统优化文件 |
 | `IMAGE_SUFFIX` | `lite` | 产物后缀 |
 | `BACKUP_DIR_NAME` | `ynh990-lite-backup` | 镜像内备份目录名前缀 |
 | `WIFI_FW_REPO` / `WIFI_FW_BRANCH` | `armbian/firmware` / `master` | 固件来源，可换镜像源 |
@@ -72,7 +71,7 @@ CI 之外的环境常见原因：容器缺少 `--privileged`、loop 设备被占
 ### 4. 刷完不开机（无串口输出）
 
 - 确认写的是 **Group B** 三件套，偏移未改；
-- 确认 `extlinux/extlinux.conf` 中 `devicetree` 指向的文件名与 `uboot/ynh-990/` 内 DTB 文件名一致；
+- 确认镜像内 `extlinux/extlinux.conf` 的 `devicetree` 已指向 `/dtb/rockchip/rk3399-rock-pi-4b.dtb`（构建日志会打印修正后的配置），且 `kernel` 行未被改动；
 - 确认基础镜像是 `ophub/fnnas` 的 **arm64** 资产。
 
 ### 5. 能开机但 WiFi 不出现

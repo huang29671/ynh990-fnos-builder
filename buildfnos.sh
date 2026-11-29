@@ -5,7 +5,7 @@
 #   目标板卡：YNH-990（RK3399 商显板，与 Rock Pi 4B 生态兼容）
 #   定制层：AP6236 WiFi 修复 + 系统优化（开关集中在 build.conf）
 # 用法：
-#   DEVICE=ynh-990 [ROOT_SIZE=28] ./buildfnos.sh
+#   DEVICE=ynh-990 [ROOT_SIZE=48] ./buildfnos.sh
 # 需要 sudo 权限（dd / mount / losetup）
 # ============================================================
 
@@ -25,7 +25,7 @@ IMG_DIR="fnnas-arm64"
 OUT_DIR="$(pwd)/out"
 UBOOT_PATH="$SCRIPT_DIR/uboot/$DEVICE_LC"
 
-ROOT_SIZE="${ROOT_SIZE:-28}"   # GiB，仅替换 resize-rootfs.sh 里第一处 64（盘阈值），不改变 rootfs 实际大小
+ROOT_SIZE="${ROOT_SIZE:-48}"   # GiB
 
 ROOT_MOUNT="/mnt/ynh990_root"
 BOOT_MOUNT="/mnt/ynh990_boot"
@@ -37,10 +37,9 @@ if [[ -f "$SCRIPT_DIR/build.conf" ]]; then
   echo "✅ 已加载 build.conf"
 fi
 WIFI_FIX="${WIFI_FIX:-1}"
-SYS_TUNE="${SYS_TUNE:-1}"
 IMAGE_SUFFIX="${IMAGE_SUFFIX:-lite}"
 BACKUP_DIR_NAME="${BACKUP_DIR_NAME:-ynh990-lite-backup}"
-echo "   开关: WIFI_FIX=$WIFI_FIX SYS_TUNE=$SYS_TUNE 后缀=$IMAGE_SUFFIX ROOT_SIZE=${ROOT_SIZE}G"
+echo "   开关: WIFI_FIX=$WIFI_FIX 后缀=$IMAGE_SUFFIX ROOT_SIZE=${ROOT_SIZE}G"
 echo
 
 mkdir -p "$OUT_DIR" || { echo "❌ 创建输出目录失败"; exit 1; }
@@ -69,7 +68,6 @@ echo
 echo "1️⃣ 校验启动文件（Group B / RK3399 固定格式）"
 shopt -s nullglob
 
-[[ -f "$UBOOT_PATH/fnEnv.txt" ]] || { echo "❌ 缺少 $UBOOT_PATH/fnEnv.txt"; exit 1; }
 for f in idbloader.bin uboot.img trust.bin; do
   [[ -f "$UBOOT_PATH/$f" ]] || { echo "❌ 缺少 $UBOOT_PATH/$f"; exit 1; }
   [[ -s "$UBOOT_PATH/$f" ]] || { echo "❌ $f 为空文件（下载不完整？）"; exit 1; }
@@ -132,23 +130,23 @@ fix_partition_fs() {
 fix_partition_fs "$BOOT_PART"
 sudo mount -o rw "$BOOT_PART" "$BOOT_MOUNT" || { echo "❌ 挂载 boot 分区失败"; exit 1; }
 
-echo "✏️ 替换 boot 分区 fnEnv.txt"
-if ! sudo cp -f "$UBOOT_PATH/fnEnv.txt" "$BOOT_MOUNT/fnEnv.txt" 2>/dev/null; then
-  echo "⚠️ 首次写入失败，重新 fsck 并重挂载后重试"
-  sudo umount "$BOOT_MOUNT" 2>/dev/null || true
-  fix_partition_fs "$BOOT_PART"
-  sudo mount -o rw "$BOOT_PART" "$BOOT_MOUNT" || { echo "❌ 重新挂载 boot 分区失败"; exit 1; }
-  sudo cp -f "$UBOOT_PATH/fnEnv.txt" "$BOOT_MOUNT/fnEnv.txt" || { echo "❌ 写入 fnEnv.txt 失败"; exit 1; }
-fi
-
+# 仅就地修正引导参数：devicetree 指向本板卡 DTB，串口地址换 RK3399 的 uart2(0xff1a0000)
+# kernel / root= / console 等行保持基础镜像原值，不再整份覆盖 extlinux.conf
 EXTLINUX_CONF_PATH="$BOOT_MOUNT/extlinux/extlinux.conf"
-UBOOT_EXTLINUX_PATH="$UBOOT_PATH/extlinux.conf"
-if [[ -f "$UBOOT_EXTLINUX_PATH" ]]; then
-  sudo mkdir -p "$(dirname "$EXTLINUX_CONF_PATH")"
-  echo "✏️ 写入 extlinux/extlinux.conf"
-  sudo cp -f "$UBOOT_EXTLINUX_PATH" "$EXTLINUX_CONF_PATH" || { echo "❌ 写入 extlinux.conf 失败"; exit 1; }
+if [[ -f "$EXTLINUX_CONF_PATH" ]]; then
+  echo "✏️  修正 extlinux.conf: devicetree -> /dtb/rockchip/rk3399-rock-pi-4b.dtb"
+  sudo cp -f "$EXTLINUX_CONF_PATH" "$EXTLINUX_CONF_PATH.bak-ynh990" 2>/dev/null || true
+  sudo sed -i -E 's#^([[:space:]]*)(fdt|devicetree)([[:space:]]+).*#\1\2\3/dtb/rockchip/rk3399-rock-pi-4b.dtb#' "$EXTLINUX_CONF_PATH"
+  if ! sudo grep -qE '^[[:space:]]*(fdt|devicetree)[[:space:]]' "$EXTLINUX_CONF_PATH"; then
+    echo "   ⚠️  原文无 devicetree 行，在 kernel 行前插入"
+    sudo sed -i -E 's#^([[:space:]]*)kernel([[:space:]]+)#\1fdt /dtb/rockchip/rk3399-rock-pi-4b.dtb\n\1kernel\2#' "$EXTLINUX_CONF_PATH"
+  fi
+  sudo sed -i -E 's#0xfe660000#0xff1a0000#g' "$EXTLINUX_CONF_PATH"
+  sudo sed -i -E 's#console=ttyS0#console=ttyS2,1500000#g' "$EXTLINUX_CONF_PATH"
+  echo "   修正后 extlinux.conf:"
+  sudo sed -n '1,40p' "$EXTLINUX_CONF_PATH" | sed 's/^/     /'
 else
-  echo "ℹ️ 仓库未提供 extlinux.conf，沿用镜像自带配置"
+  echo "⚠️  boot 分区无 extlinux/extlinux.conf，跳过引导参数修正"
 fi
 
 # 强制覆盖 DTB：飞牛原版自带的 RK3399 DTB 与 YNH-990 板卡不匹配，会导致 WiFi 与网口异常
@@ -182,7 +180,7 @@ else
 fi
 
 echo
-echo "4️⃣ 定制层注入（WiFi 修复 + 系统优化）"
+echo "4️⃣ 定制层注入（WiFi 修复 + 板卡 DTB）"
 if [[ -f "$SCRIPT_DIR/overlay/scripts/apply-overlay.sh" ]]; then
   # 备份目录名通过环境变量下发，脚本内不再写死
   if sudo -E BACKUP_DIR_NAME="$BACKUP_DIR_NAME" bash "$SCRIPT_DIR/overlay/scripts/apply-overlay.sh" "$ROOT_MOUNT" "$DEVICE"; then
@@ -204,6 +202,6 @@ echo "========================================"
 echo "🎉 处理完成"
 echo "📦 设备: $DEVICE"
 echo "📦 镜像文件: $(basename "$MODIFIED_IMG")"
-echo "🧩 定制: WiFi=$WIFI_FIX 优化=$SYS_TUNE"
+echo "🧩 定制: WiFi=$WIFI_FIX"
 echo "========================================"
 exit 0
