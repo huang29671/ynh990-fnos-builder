@@ -132,6 +132,7 @@ jobs:
           - 定制内容: 仅 AP6236 WiFi 修复（固件 + modprobe 别名 + 无线省电关闭）+ 板卡 DTB 与引导就地修正
           - 改造自 mingxiaoyu/rockchip-fnos，致谢原作者与原项目"
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes "$NOTES"
             gh release upload "$TAG" dist/*.img.xz --repo "$GITHUB_REPOSITORY" --clobber
           else
             gh release create "$TAG" dist/*.img.xz --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes "$NOTES"
