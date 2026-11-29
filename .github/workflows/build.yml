@@ -93,7 +93,7 @@ jobs:
           ROOT_SIZE: ${{ github.event.inputs.root_size }}
         run: |
           set -euo pipefail
-          chmod +x buildfnos.sh overlay/scripts/apply-overlay.sh
+          chmod +x buildfnos.sh overlay/scripts/apply-overlay.sh overlay/scripts/apply-polish.sh
           sudo -E env "ROOT_SIZE=${ROOT_SIZE}" "DEVICE=ynh-990" bash buildfnos.sh
           ls -lh out/
 

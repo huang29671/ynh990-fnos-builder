@@ -192,6 +192,19 @@ else
   echo "⚠️ 未找到 overlay/scripts/apply-overlay.sh，跳过定制层"
 fi
 
+echo
+echo "5️⃣ 收尾补齐（clm_blob / 家目录 / boot 分区告警 / 管制域）"
+if [[ -f "$SCRIPT_DIR/overlay/scripts/apply-polish.sh" ]]; then
+  if sudo -E POLISH_FIX="${POLISH_FIX:-1}" BACKUP_DIR_NAME="$BACKUP_DIR_NAME" \
+       bash "$SCRIPT_DIR/overlay/scripts/apply-polish.sh" "$ROOT_MOUNT"; then
+    echo "✅ 收尾补齐成功"
+  else
+    echo "⚠️ 收尾补齐失败，继续生成基础包（请查看上面日志）"
+  fi
+else
+  echo "⚠️ 未找到 overlay/scripts/apply-polish.sh，跳过收尾补齐"
+fi
+
 sudo umount "$ROOT_MOUNT" || { echo "❌ 卸载 root 分区失败"; exit 1; }
 
 cleanup
