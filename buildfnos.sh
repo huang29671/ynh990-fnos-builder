@@ -156,6 +156,13 @@ for dtb_file in "${DTB_FILES[@]}"; do
   dtb_filename=$(basename "$dtb_file")
   echo "✏️ 强制覆盖 DTB: $dtb_filename"
   sudo cp "$dtb_file" "$DTB_TARGET_DIR/$dtb_filename" || { echo "❌ 复制 $dtb_filename 失败"; exit 1; }
+  # 蓝牙前置校验：板载 AP6236 = BCM43430B0，蓝牙节点 compatible 必须是 brcm,bcm43438-bt，
+  # 且 max-speed 必须为 0（否则 1500000 波特率会让 HCD 下载 patch 超时）
+  if sudo grep -aq 'brcm,bcm43438-bt' "$DTB_TARGET_DIR/$dtb_filename"; then
+    echo "   ✅ 蓝牙节点 compatible = brcm,bcm43438-bt"
+  else
+    echo "   ⚠️ DTB 内未找到 brcm,bcm43438-bt，蓝牙很可能不可用"
+  fi
 done
 
 sudo umount "$BOOT_MOUNT" || { echo "❌ 卸载 boot 分区失败"; exit 1; }
@@ -180,10 +187,11 @@ else
 fi
 
 echo
-echo "4️⃣ 定制层注入（WiFi 修复 + 板卡 DTB）"
+echo "4️⃣ 定制层注入（WiFi 修复 + 蓝牙修复 + 板卡 DTB）"
 if [[ -f "$SCRIPT_DIR/overlay/scripts/apply-overlay.sh" ]]; then
   # 备份目录名通过环境变量下发，脚本内不再写死
-  if sudo -E BACKUP_DIR_NAME="$BACKUP_DIR_NAME" bash "$SCRIPT_DIR/overlay/scripts/apply-overlay.sh" "$ROOT_MOUNT" "$DEVICE"; then
+  if sudo -E BACKUP_DIR_NAME="$BACKUP_DIR_NAME" WIFI_FIX="${WIFI_FIX:-1}" BT_FIX="${BT_FIX:-1}" \
+       bash "$SCRIPT_DIR/overlay/scripts/apply-overlay.sh" "$ROOT_MOUNT" "$DEVICE"; then
     echo "✅ 定制层注入成功"
   else
     echo "⚠️ 定制层注入失败，继续生成基础包（请查看上面日志）"
@@ -215,6 +223,6 @@ echo "========================================"
 echo "🎉 处理完成"
 echo "📦 设备: $DEVICE"
 echo "📦 镜像文件: $(basename "$MODIFIED_IMG")"
-echo "🧩 定制: WiFi=$WIFI_FIX"
+echo "🧩 定制: WiFi=$WIFI_FIX 蓝牙=${BT_FIX:-1}"
 echo "========================================"
 exit 0
