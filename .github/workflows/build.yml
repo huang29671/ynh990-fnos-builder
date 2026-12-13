@@ -88,6 +88,24 @@ jobs:
           # 校验：必须能在镜像里识别出 rockchip 引导痕迹前先打印头部信息备查
           file fnnas-arm64/fnnas-arm64.img || true
 
+      - name: 脚本语法与固件自检
+        run: |
+          set -euo pipefail
+          # 构建前先做 bash 语法检查，避免挂载完分区才在脚本中途炸掉
+          for s in buildfnos.sh overlay/scripts/apply-overlay.sh overlay/scripts/apply-polish.sh; do
+            bash -n "$s"
+            echo "✅ 语法通过: $s"
+          done
+          # 蓝牙 HCD 固件必须随仓库分发（不在构建期联网下载）
+          HCD=overlay/rootfs/usr/lib/firmware/brcm/BCM43430B0.hcd
+          [ -s "$HCD" ] || { echo "❌ 缺少蓝牙固件 $HCD"; exit 1; }
+          SIZE=$(stat -c%s "$HCD")
+          SUM=$(md5sum "$HCD" | cut -d' ' -f1)
+          echo "蓝牙 HCD: ${SIZE} 字节 md5=${SUM}"
+          [ "$SIZE" = "46538" ] || { echo "❌ HCD 大小异常（期望 46538），RPi/Debian 版 44376 字节会 tx timeout"; exit 1; }
+          [ "$SUM" = "a59a27a46335037e67c3ff26765f8c04" ] || { echo "❌ HCD md5 不符（期望 Armbian firmware master 版）"; exit 1; }
+          echo "✅ 蓝牙 HCD 校验通过"
+
       - name: 构建镜像
         env:
           ROOT_SIZE: ${{ github.event.inputs.root_size }}
@@ -129,7 +147,9 @@ jobs:
           - 目标板卡: YNH-990 (RK3399，兼容 Rock Pi 4B 生态)
           - 基础镜像: ophub/fnnas arm64 Rockchip 版 (版本 ${BASE_VER})
           - root_size 盘阈值: ${ROOT_SIZE_INPUT} GiB（仅影响扩容脚本阈值，不改变 / 实际大小，见 docs/02 §2.7）
-          - 定制内容: 仅 AP6236 WiFi 修复（固件 + modprobe 别名 + 无线省电关闭）+ 板卡 DTB 与引导就地修正
+          - 定制内容: AP6236 WiFi 修复（固件 + modprobe 别名 + 无线省电关闭）+ AP6236 蓝牙修复（BCM43430B0 HCD 固件 + 板卡别名软链 + bluez 拉起）+ 板卡 DTB 与引导就地修正
+          - 蓝牙说明: 板载 AP6236 = BCM43430B0，需 Armbian firmware 版 HCD（46538 字节）；DTB 蓝牙节点 compatible=brcm,bcm43438-bt、max-speed=0
+          - 刷机后自查: cat /etc/ynh990-bluetooth.txt | btmgmt info | systemctl status bluetooth
           - 改造自 mingxiaoyu/rockchip-fnos，致谢原作者与原项目"
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes "$NOTES"
