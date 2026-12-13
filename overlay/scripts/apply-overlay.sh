@@ -23,6 +23,9 @@ WIFI_FW_BRANCH="${WIFI_FW_BRANCH:-master}"
 WIFI_FW_BIN="${WIFI_FW_BIN:-brcmfmac43430b0-sdio.bin}"
 WIFI_FW_TXT="${WIFI_FW_TXT:-brcmfmac43430b0-sdio.txt}"
 BACKUP_DIR_NAME="${BACKUP_DIR_NAME:-ynh990-lite-backup}"
+BT_FIX="${BT_FIX:-1}"
+BT_HCD_NAME="${BT_HCD_NAME:-BCM43430B0.hcd}"
+BT_HCD_MD5="${BT_HCD_MD5:-a59a27a46335037e67c3ff26765f8c04}"
 
 STAMP=$(date +%Y%m%d-%H%M)
 BACKUP_DIR="$ROOT_MOUNT/root/${BACKUP_DIR_NAME}-${STAMP}"
@@ -147,6 +150,183 @@ wifi_fix() {
 }
 
 # ------------------------------------------------------------
+# 1.5 蓝牙修复：AP6236(BCM43430B0) HCD 补丁 + 板卡别名软链 + bluez 拉起
+#     实机定案（2026-12-13）：正确 HCD、DTB 蓝牙节点、bluez 用户态，三层缺一不通
+#     固件随仓库分发（overlay/rootfs/usr/lib/firmware/brcm/BCM43430B0.hcd），
+#     不在构建期联网下载——CI 断网时联网方案会静默退化
+# ------------------------------------------------------------
+bt_resolve_fwdir() {
+  local p parent
+  for p in "$ROOT_MOUNT/usr/lib/firmware" "$ROOT_MOUNT/lib/firmware"; do
+    parent="${p%%/firmware}"
+    if [[ -d "$p" ]] && [[ ! -L "$parent" ]]; then
+      echo "$p"; return 0
+    fi
+  done
+  echo "$ROOT_MOUNT/usr/lib/firmware"
+}
+
+bt_bluez_provision() {
+  local unit_usr="$ROOT_MOUNT/usr/lib/systemd/system/bluetooth.service"
+  local unit_lib="$ROOT_MOUNT/lib/systemd/system/bluetooth.service"
+  local have_unit=0 daemon=0 d
+  [[ -f "$unit_usr" || -f "$unit_lib" ]] && have_unit=1
+  for d in "$ROOT_MOUNT/usr/lib/bluetooth/bluetoothd" \
+           "$ROOT_MOUNT/usr/sbin/bluetoothd" \
+           "$ROOT_MOUNT/usr/libexec/bluetooth/bluetoothd"; do
+    [[ -f "$d" ]] && daemon=1
+  done
+  say "  探测 bluez: bluetooth.service=${have_unit} bluetoothd=${daemon}"
+
+  if [[ $have_unit -eq 1 ]]; then
+    local wants="$ROOT_MOUNT/etc/systemd/system/multi-user.target.wants"
+    local real="/usr/lib/systemd/system/bluetooth.service"
+    [[ -f "$unit_usr" ]] || real="/lib/systemd/system/bluetooth.service"
+    mkdir -p "$wants"
+    ln -sfn "$real" "$wants/bluetooth.service"
+    say "  ✅ 已 enable bluetooth.service（-> $real）"
+    echo "bluez_service=enabled" >> "$BT_STAMP_TMP"
+    return 0
+  fi
+
+  # 镜像没带 bluez：落一个只跑一次的首启补装单元（失败不影响开机）
+  warn "镜像内没有 bluez，落首启补装单元（联网后自动安装）"
+  local sd="$ROOT_MOUNT/etc/systemd/system"
+  mkdir -p "$sd" "$ROOT_MOUNT/usr/local/sbin"
+  cat > "$ROOT_MOUNT/usr/local/sbin/ynh990-bluetooth-provision.sh" <<'PROV'
+#!/bin/bash
+# YNH-990 蓝牙 bluez 首启补装（只跑一次；镜像里没带 bluez 时由 systemd 触发）
+LOG=/var/log/ynh990-bluetooth-provision.log
+MARK=/etc/ynh990-bluetooth-provisioned
+[[ -f "$MARK" ]] && exit 0
+echo "== $(date '+%F %T') 开始补装 bluez ==" >> "$LOG"
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq >> "$LOG" 2>&1
+apt-get install -y -qq --no-install-recommends bluez >> "$LOG" 2>&1
+if [[ -f /lib/systemd/system/bluetooth.service || -f /usr/lib/systemd/system/bluetooth.service ]]; then
+  systemctl enable bluetooth >> "$LOG" 2>&1
+  systemctl start  bluetooth >> "$LOG" 2>&1
+  echo "== $(date '+%F %T') bluez 安装完成 ==" >> "$LOG"
+  touch "$MARK"
+else
+  echo "== $(date '+%F %T') 安装失败，保留单元待下次开机重试 ==" >> "$LOG"
+fi
+exit 0
+PROV
+  chmod 755 "$ROOT_MOUNT/usr/local/sbin/ynh990-bluetooth-provision.sh"
+
+  cat > "$sd/ynh990-bluetooth-provision.service" <<'UNIT'
+[Unit]
+Description=YNH-990 bluetooth bluez first-boot provision
+ConditionPathExists=!/etc/ynh990-bluetooth-provisioned
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ynh990-bluetooth-provision.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  chmod 644 "$sd/ynh990-bluetooth-provision.service"
+  ln -sfn "/etc/systemd/system/ynh990-bluetooth-provision.service" \
+          "$ROOT_MOUNT/etc/systemd/system/multi-user.target.wants/ynh990-bluetooth-provision.service"
+  say "  ✅ 首启补装单元已 enable（日志 /var/log/ynh990-bluetooth-provision.log）"
+  echo "bluez_service=firstboot-provision" >> "$BT_STAMP_TMP"
+}
+
+bluetooth_fix() {
+  if [[ "$DEVICE_LC" != "ynh-990" ]]; then
+    say "ℹ️ 当前设备 $DEVICE_LC 非 ynh-990，跳过蓝牙修复"
+    return 0
+  fi
+
+  say "🔵 蓝牙修复开始（AP6236 / BCM43430B0）"
+  local fw brcm
+  fw="$(bt_resolve_fwdir)"
+  brcm="$fw/brcm"
+  mkdir -p "$brcm" || { warn "创建 $brcm 失败"; return 0; }
+  say "  固件目录: $brcm"
+
+  BT_STAMP_TMP=$(mktemp)
+  echo "# ynh990-lite bluetooth injection ${STAMP}" >> "$BT_STAMP_TMP"
+  echo "device=${DEVICE_LC}"      >> "$BT_STAMP_TMP"
+  echo "chip=BCM43430B0"          >> "$BT_STAMP_TMP"
+
+  # (1) HCD 补丁固件
+  local src="$OVERLAY_SRC/usr/lib/firmware/brcm/${BT_HCD_NAME}"
+  local tgt="$brcm/${BT_HCD_NAME}"
+  if [[ -s "$src" ]]; then
+    local ssize ssum
+    ssize=$(stat -c%s "$src" 2>/dev/null || echo 0)
+    ssum=$(md5sum "$src" 2>/dev/null | cut -d' ' -f1)
+    say "  ℹ️ 源 HCD: ${BT_HCD_NAME} ${ssize} 字节 md5=${ssum}"
+    if [[ -L "$tgt" ]]; then rm -f "$tgt"; fi
+    backup_if_exists "$tgt"
+    if cp -f "$src" "$tgt"; then
+      chmod 644 "$tgt" 2>/dev/null || true
+      chown 0:0  "$tgt" 2>/dev/null || true
+      local got
+      got=$(md5sum "$tgt" 2>/dev/null | cut -d' ' -f1)
+      if [[ "$got" == "$BT_HCD_MD5" ]]; then
+        say "  ✅ 写入 ${BT_HCD_NAME}（md5 校验通过）"
+      else
+        warn "写入 ${BT_HCD_NAME} 后 md5 不符（期望 $BT_HCD_MD5，实际 ${got:-空}）"
+      fi
+      echo "hcd=/usr/lib/firmware/brcm/${BT_HCD_NAME}" >> "$BT_STAMP_TMP"
+      echo "hcd_md5=${got:-unknown}"                 >> "$BT_STAMP_TMP"
+      echo "hcd_size=${ssize}"                       >> "$BT_STAMP_TMP"
+    else
+      warn "复制 ${BT_HCD_NAME} 失败"
+    fi
+  else
+    warn "overlay 内缺 ${BT_HCD_NAME}，跳过蓝牙固件写入（蓝牙不会工作）"
+  fi
+
+  # (2) 板卡别名软链：hci_bcm 按 <芯片名>.<compatible>.hcd 查找
+  local alias
+  for alias in "BCM43430B0.radxa,rockpi4b.hcd" \
+               "BCM43430B0.rockchip,rk3399-rock-pi-4b.hcd" \
+               "BCM43430B0.radxa,rock-pi-4b.hcd" \
+               "BCM43430B0.brcm,bcm43438-bt.hcd"; do
+    ( cd "$brcm" && ln -sfn "$(basename "$tgt")" "$alias" ) && say "  ✅ 软链 $alias"
+  done
+
+  # (3) bluez 用户态
+  bt_bluez_provision
+
+  # (4) 常见误用固件提示：RPi/Debian 版 44376 字节会 0xfc18 tx timeout
+  local bad="$brcm/BCM4345C5.hcd"
+  if [[ -e "$bad" ]]; then
+    say "  ℹ️ 镜像内另有 BCM4345C5.hcd（$(stat -c%s "$bad" 2>/dev/null || echo ?) 字节），本卡不要用"
+  fi
+
+  # (5) 固化清单
+  echo "dtb=/boot/dtb/rockchip/rk3399-rock-pi-4b.dtb"   >> "$BT_STAMP_TMP"
+  echo "dtb_compatible=brcm,bcm43438-bt"                >> "$BT_STAMP_TMP"
+  echo "dtb_max_speed=0"                                >> "$BT_STAMP_TMP"
+  echo "backup_dir=/root/${BACKUP_DIR_NAME}-${STAMP}"   >> "$BT_STAMP_TMP"
+  {
+    echo "YNH-990 蓝牙相关建议备份文件（改机前在实机上跑一遍）"
+    echo "  /boot/dtb/rockchip/rk3399-rock-pi-4b.dtb        （设备树，改 compatible / max-speed 前必备份）"
+    echo "  /boot/fnEnv.txt 与 /boot/extlinux/extlinux.conf  （确认 fdtfile 指向哪份 dtb）"
+    echo "  /usr/lib/firmware/brcm/                         （整个 brcm 目录，含 BCM43430B0.hcd / BCM4345C5.hcd）"
+    echo "  /var/lib/bluetooth/                             （配对信息，重装 bluez 会丢配对）"
+    echo "  /etc/bluetooth/main.conf                        （本机名、AutoEnable 等）"
+    echo "  systemctl status bluetooth / btmgmt info / dmesg | grep -iE 'Bluetooth|hci'  （取证快照）"
+  } >> "$BT_STAMP_TMP"
+
+  cp -f "$BT_STAMP_TMP" "$ROOT_MOUNT/etc/ynh990-bluetooth.txt" 2>/dev/null \
+    && chmod 644 "$ROOT_MOUNT/etc/ynh990-bluetooth.txt" \
+    && say "  🏷 已写入 /etc/ynh990-bluetooth.txt"
+  cp -f "$BT_STAMP_TMP" "$BACKUP_DIR/BLUETOOTH-BACKUP-MANIFEST.txt" 2>/dev/null || true
+  rm -f "$BT_STAMP_TMP"
+  say "🔵 蓝牙修复写入完成"
+}
+
+# ------------------------------------------------------------
 # 2. 覆盖层写入：仅 WiFi 相关文件（modprobe 配置 + 省电关闭单元）
 # ------------------------------------------------------------
 overlay_copy() {
@@ -154,13 +334,22 @@ overlay_copy() {
     warn "overlay/rootfs 不存在，跳过"
     return 0
   fi
-  say "📦 写入 overlay/rootfs（WiFi 相关）"
-  local f rel
+  say "📦 写入 overlay/rootfs（WiFi + 蓝牙固件）"
+  local f rel tgt top
   while IFS= read -r f; do
     rel="${f#"$OVERLAY_SRC"/}"
-    backup_if_exists "$ROOT_MOUNT/$rel"
-    mkdir -p "$ROOT_MOUNT/$(dirname "$rel")"
-    cp -a "$f" "$ROOT_MOUNT/$rel" && say "  写入 /$rel"
+    # fnOS 是 usrmerge：/lib /bin /sbin 是指向 /usr 的绝对软链。
+    # 直接 cp 到 $ROOT_MOUNT/lib/... 会沿软链穿透，写到构建机宿主 /usr/lib，
+    # 镜像里反而没有这个文件。这里统一映射到 usr/ 前缀，落进镜像真实目录。
+    top="${rel%%/*}"
+    if [[ ( "$top" == "lib" || "$top" == "bin" || "$top" == "sbin" ) && -L "$ROOT_MOUNT/$top" ]]; then
+      rel="usr/$rel"
+      say "  ↪ usrmerge 重定向 -> /$rel"
+    fi
+    tgt="$ROOT_MOUNT/$rel"
+    backup_if_exists "$tgt"
+    mkdir -p "$(dirname "$tgt")"
+    cp -a "$f" "$tgt" && say "  写入 /$rel"
   done < <(find "$OVERLAY_SRC" -type f)
 
   local wants="$ROOT_MOUNT/etc/systemd/system/multi-user.target.wants"
@@ -184,12 +373,17 @@ stamp_image() {
     echo "build_time=${STAMP}"
     echo "device=${DEVICE_LC}"
     echo "wifi_fix=${WIFI_FIX}"
+    echo "bt_fix=${BT_FIX}"
   } > "$ROOT_MOUNT/etc/ynh990-release"
   say "🏷 已写入 /etc/ynh990-release"
 }
 
 [[ "$WIFI_FIX" == "1" ]] && wifi_fix
-[[ "$WIFI_FIX" == "1" ]] && overlay_copy
+# overlay/rootfs 现在同时含 WiFi 固件与蓝牙 HCD，任一层开启都要铺
+if [[ "$WIFI_FIX" == "1" || "$BT_FIX" == "1" ]]; then
+  overlay_copy
+fi
+[[ "$BT_FIX" == "1" ]] && bluetooth_fix
 stamp_image
 
 say "✅ 定制层注入完成（备份目录: /root/${BACKUP_DIR_NAME}-${STAMP}）"
