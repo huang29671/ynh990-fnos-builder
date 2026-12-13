@@ -36,6 +36,9 @@
 | `DEVICE` | `ynh-990` | 设备目录名，同时决定产物文件名前缀 |
 | `ROOT_SIZE` | `48` | rootfs 目标大小（GiB） |
 | `WIFI_FIX` | `1` | 是否执行 AP6236 固件修复 |
+| `BT_FIX` | `1` | 是否执行 AP6236 蓝牙修复（HCD + 别名软链 + bluez 拉起） |
+| `BT_HCD_NAME` | `BCM43430B0.hcd` | 蓝牙 HCD 固件文件名 |
+| `BT_HCD_MD5` | `a59a27a46335037e67c3ff26765f8c04` | HCD 校验值，不符只告警不中断 |
 | `IMAGE_SUFFIX` | `lite` | 产物后缀 |
 | `BACKUP_DIR_NAME` | `ynh990-lite-backup` | 镜像内备份目录名前缀 |
 | `WIFI_FW_REPO` / `WIFI_FW_BRANCH` | `armbian/firmware` / `master` | 固件来源，可换镜像源 |
@@ -85,7 +88,30 @@ dmesg | grep -i brcmfmac                  # 看驱动报错
 
 若 `compatible` 名不在仓库铺放的三种之内，`apply-overlay.sh` 的 `compat_names` 数组需补一项。
 
-### 6. `resize-rootfs.sh` 未找到
+### 6. 能开机但蓝牙 `hci0` 不出现
+
+```bash
+cat /etc/ynh990-bluetooth.txt                    # 确认注入发生过（含 HCD 大小与 md5）
+ls -l /lib/firmware/brcm | grep -i 43430         # BCM43430B0.hcd 与别名软链是否都在
+md5sum /lib/firmware/brcm/BCM43430B0.hcd         # 必须是 a59a27a46335037e67c3ff26765f8c04（46538 字节）
+dmesg | grep -iE 'bluetooth|hci|bcm'             # 看是否有 Frame reassembly failed / tx timeout
+systemctl is-enabled bluetooth; systemctl is-active bluetooth
+btmgmt info
+```
+
+三种典型成因，逐项对照：
+
+| 现象 | 成因 | 处理 |
+| --- | --- | --- |
+| `Frame reassembly failed` / 反复 timeout | HCD 版本错（用了 RPi-Distro/Debian 的 44376 字节版） | 换 46538 字节 Armbian 版，`BT_FIX=1` 重新构建 |
+| `hci0` 完全不注册 | DTB 蓝牙节点 `compatible` 不是 `brcm,bcm43438-bt` 或 `max-speed` 未置 0 | 用构建产物里的 `uboot/ynh-990/rk3399-rock-pi-4b.dtb`，构建日志应有 `✅ 蓝牙节点 compatible = brcm,bcm43438-bt` |
+| 固件 OK 但没有 `bluetooth.service` | 基础镜像未预装 bluez | 等首启 `ynh990-bluetooth-provision.service` 联网补装，或 `apt install bluez` 后 `systemctl enable --now bluetooth` |
+
+排查用 `fdtget /boot/dtb/rockchip/rk3399-rock-pi-4b.dtb /serial@ff180000/bluetooth compatible`，
+节点路径**不要**写成 `/soc/serial@ff180000/bluetooth`，会 `FDT_ERR_NOTFOUND`。
+另外本内核没有 `/sys/class/bluetooth/hci0/address`，别拿它判活，用 `btmgmt info` / `bluetoothctl show`。
+
+### 7. `resize-rootfs.sh` 未找到
 
 基础镜像版本变化导致路径不同（`/usr/trim/bin/resize-rootfs.sh`）。
 此时 rootfs 保持原大小，镜像仍可启动，只是不再自动扩容。
